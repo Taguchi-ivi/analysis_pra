@@ -1,6 +1,7 @@
 package slogger
 
 import (
+	"fmt"
 	"go/ast"
 
 	"golang.org/x/tools/go/analysis"
@@ -43,9 +44,10 @@ func run(pass *analysis.Pass) (any, error) {
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 
 	// ここでPreorderの第一引数を設定。走査対象となるノードの種類をフィルタリングする
-	// 下記の場合はast.Identノードのみを対象とする
+	// 今回は自作の型定義のみ取り出すフィルターを定義
 	nodeFilter := []ast.Node{
-		(*ast.Ident)(nil),
+		// (*ast.Ident)(nil),
+		(*ast.TypeSpec)(nil),
 	}
 
 	// ASTを走査して、解析対象となるノードを見つける
@@ -63,6 +65,15 @@ func run(pass *analysis.Pass) (any, error) {
 
 		// ルールに沿ってない場所を見つけたらレポート
 		// pass.Reportf(n.Pos(), "identifier is %s", n.(*ast.Ident).Name) // ここでノードの名前を報告する
+
+		// ここから作成
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return
+		}
+
+		// 自作の型定義を検知できたらその型名をprintしてみる
+		fmt.Println("TypeSpec:", ts.Name.Name)
 	})
 
 	return nil, nil
