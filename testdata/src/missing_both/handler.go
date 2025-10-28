@@ -11,7 +11,8 @@ import (
 
 var _ slog.Handler = (*TraceHandler)(nil)
 
-type TraceHandler struct {
+// type TraceHandler struct {
+type TraceHandler struct { // want "TraceHandler implements slog.Handler but does not implement WithAttrs method" "TraceHandler implements slog.Handler but does not implement WithGroup method"
 	slog.Handler
 }
 

@@ -3,6 +3,7 @@ package slogger
 import (
 	"fmt"
 	"go/ast"
+	"go/types"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/inspect"
@@ -17,6 +18,7 @@ var Analyzer = &analysis.Analyzer{
 	Doc:  doc,
 	Run:  run,
 	Requires: []*analysis.Analyzer{
+		// 1. inspect.Analyzerによって行われた前処理の結果は、(前処理の結果)として、分析パスのResultOfフィールドに格納される
 		inspect.Analyzer,
 	},
 }
@@ -41,7 +43,40 @@ inspect.WithStack関数
 */
 
 func run(pass *analysis.Pass) (any, error) {
+	//  pass.ResultOfのmapの中から、
+	//  inspect.Analyzerをkeyにして取り出す
+	//  (ただしany型になってしまっているので型キャスト必須)
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+
+	// slog.handlerの型情報を取得する
+	var slogHandlerInterface *types.Interface
+	for _, p := range pass.Pkg.Imports() {
+		if p.Path() == "log/slog" {
+			obj := p.Scope().Lookup("Handler")
+			if iface, ok := obj.Type().Underlying().(*types.Interface); ok {
+				slogHandlerInterface = iface
+				break
+			}
+		}
+	}
+	if slogHandlerInterface == nil {
+		fmt.Println("slog.Handler interface not found")
+		return nil, nil
+	}
+
+	// slog.Handler.WithAttrsメソッドの方情報を取得
+	var (
+		withAttrFunc  *types.Func
+		withGroupFunc *types.Func
+	)
+	for m := range slogHandlerInterface.Methods() {
+		switch m.Name() {
+		case "WithAttrs":
+			withAttrFunc = m
+		case "WithGroup":
+			withGroupFunc = m
+		}
+	}
 
 	// ここでPreorderの第一引数を設定。走査対象となるノードの種類をフィルタリングする
 	// 今回は自作の型定義のみ取り出すフィルターを定義
@@ -66,14 +101,61 @@ func run(pass *analysis.Pass) (any, error) {
 		// ルールに沿ってない場所を見つけたらレポート
 		// pass.Reportf(n.Pos(), "identifier is %s", n.(*ast.Ident).Name) // ここでノードの名前を報告する
 
-		// ここから作成
+		// 型チェックのやり方など
+		// DefsフィールドかUsesフィールドどちらかから、ast.Identに対応する型オブジェクトを取得する
+		// ident, ok := n.(*ast.Ident)
+		// if !ok {
+		// 	return
+		// }
+		// obj := pass.TypesInfo.ObjectOf(ident)
+		// typ := obj.Type()
+
+		// 実際にslog.handlerの実装不備検知をする
 		ts, ok := n.(*ast.TypeSpec)
 		if !ok {
 			return
 		}
+		tsIdent := ts.Name
 
-		// 自作の型定義を検知できたらその型名をprintしてみる
-		fmt.Println("TypeSpec:", ts.Name.Name)
+		// 型オブジェクトを取得
+		obj := pass.TypesInfo.ObjectOf(tsIdent)
+		if obj == nil {
+			return
+		}
+		typ := obj.Type()
+		pointerTyp := types.NewPointer(typ)
+
+		// slogを実装しているか確認
+		if !types.Implements(typ, slogHandlerInterface) && !types.Implements(pointerTyp, slogHandlerInterface) {
+			return
+		}
+		// fmt.Printf("%s implements slog.Handler\n", tsIdent.Name)
+
+		// 自作ハンドラが slog.Handler.WithAttrsメソッド&WIthGroupもと同名、同シグネチャのメソッドを持っているか確認
+		namedTyp, _ := typ.(*types.Named)
+		var hasWithAttrsMethod bool
+		for m := range namedTyp.Methods() {
+			if m.Name() == "WithAttrs" && types.Identical(m.Signature(), withAttrFunc.Signature()) {
+				hasWithAttrsMethod = true
+				break
+			}
+		}
+
+		var hasWithGroupMethod bool
+		for m := range namedTyp.Methods() {
+			if m.Name() == "WithGroup" && types.Identical(m.Signature(), withGroupFunc.Signature()) {
+				hasWithGroupMethod = true
+				break
+			}
+		}
+
+		// アラートを報告
+		if !hasWithAttrsMethod {
+			pass.Reportf(n.Pos(), "%s implements slog.Handler but does not implement WithAttrs method", tsIdent.Name)
+		}
+		if !hasWithGroupMethod {
+			pass.Reportf(n.Pos(), "%s implements slog.Handler but does not implement WithGroup method", tsIdent.Name)
+		}
 	})
 
 	return nil, nil
